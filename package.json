@@ -1,0 +1,17 @@
+{
+  "name": "secure-mail-console",
+  "version": "2.0.0",
+  "description": "Gmail App Password bulk email console with Keep-Alive SMTP engine",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "dotenv": "^17.3.1",
+    "express": "^5.2.1",
+    "nodemailer": "^8.0.1"
+  }
+}
