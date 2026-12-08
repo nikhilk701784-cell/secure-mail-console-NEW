@@ -56,11 +56,31 @@ document.addEventListener('DOMContentLoaded', async () => {
         mainApp.classList.remove('hidden');
     }
 
+    async function safeJsonRequest(url, options = {}) {
+        const response = await fetch(url, options);
+        const text = await response.text();
+        let data = null;
+
+        try {
+            data = text ? JSON.parse(text) : {};
+        } catch {
+            data = null;
+        }
+
+        if (data === null) {
+            if (response.status === 404) {
+                throw new Error('Backend API not found (HTTP 404). Deploy with Node.js, Vercel, or Cloudflare Workers — static-only hosting cannot run SMTP.');
+            }
+            throw new Error(`Unexpected server response (HTTP ${response.status}).`);
+        }
+
+        return { ok: response.ok, status: response.status, data };
+    }
+
     // Load config (Turnstile optional flag)
     try {
-        const cfgRes = await fetch('/api/config');
-        if (cfgRes.ok) {
-            const cfg = await cfgRes.json();
+        const { ok, data: cfg } = await safeJsonRequest('api/config');
+        if (ok) {
             turnstileEnabled = Boolean(cfg.turnstileEnabled && cfg.turnstileSiteKey);
             if (turnstileEnabled) {
                 const widget = document.createElement('div');
@@ -106,14 +126,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         gateError.classList.add('hidden');
 
         try {
-            const response = await fetch('/api/auth', {
+            const { ok, data: result } = await safeJsonRequest('api/auth', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ password })
             });
-            const result = await response.json();
 
-            if (result.success && result.token) {
+            if (ok && result.success && result.token) {
                 sessionStorage.setItem('sessionToken', result.token);
                 passwordGate.classList.add('gate-unlocked');
                 setTimeout(showDashboard, 550);
@@ -123,8 +142,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 gatePassword.value = '';
                 gatePassword.focus();
             }
-        } catch {
-            gateError.querySelector('span').textContent = 'Connection error. Try again.';
+        } catch (err) {
+            gateError.querySelector('span').textContent = err?.message || 'Connection error. Try again.';
             gateError.classList.remove('hidden');
         } finally {
             gateSubmitBtn.disabled = false;
@@ -225,7 +244,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     recipientsInput.addEventListener('input', extractEmails);
 
     async function apiPost(url, payload) {
-        const response = await fetch(url, {
+        const res = await safeJsonRequest(url, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -233,11 +252,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             },
             body: JSON.stringify(payload)
         });
-        const data = await response.json().catch(() => ({}));
-        if (response.status === 401 && url !== '/api/verify') {
+        if (res.status === 401 && res.data.message?.includes('Unauthorized')) {
             showGate();
         }
-        return { ok: response.ok, status: response.status, data };
+        return res;
     }
 
     sendBtn.addEventListener('click', async () => {
@@ -277,7 +295,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         sendBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Verifying...';
 
         try {
-            const verifyRes = await apiPost('/api/verify', {
+            const verifyRes = await apiPost('api/verify', {
                 email: emailVal,
                 appPassword: appPasswordVal,
                 cfToken: turnstileResponse
@@ -320,7 +338,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 );
 
                 try {
-                    const batchRes = await apiPost('/api/send-batch', {
+                    const batchRes = await apiPost('api/send-batch', {
                         email: emailVal,
                         appPassword: appPasswordVal,
                         senderName: senderName.value.trim(),
@@ -361,8 +379,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     : 'Completed successfully!';
             }
             finishSendingUI();
-        } catch {
-            alert('Failed to connect to server.');
+        } catch (err) {
+            alert(err?.message || 'Failed to connect to server.');
             isSending = false;
             finishSendingUI();
         } finally {
@@ -380,7 +398,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         statusText.textContent = 'Stopping... waiting for current email...';
         stopBtn.disabled = true;
         try {
-            await apiPost('/api/stop', {});
+            await apiPost('api/stop', {});
         } catch { }
     });
 

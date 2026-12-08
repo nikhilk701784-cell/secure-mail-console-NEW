@@ -16,6 +16,7 @@ const DEFAULT_PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
 
 const MAX_RECIPIENTS_PER_BATCH = 10;
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 function constantTimeMatch(input, expected) {
   const a = Buffer.from(String(input ?? ''), 'utf8');
@@ -25,6 +26,31 @@ function constantTimeMatch(input, expected) {
     return false;
   }
   return crypto.timingSafeEqual(a, b);
+}
+
+export function createSessionToken(secret, ttlMs = TOKEN_TTL_MS) {
+  const payload = Buffer.from(
+    JSON.stringify({ exp: Date.now() + ttlMs, nonce: crypto.randomBytes(8).toString('hex') }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', String(secret)).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifySessionToken(token, secret) {
+  if (typeof token !== 'string' || !token.includes('.')) return false;
+  const [payload, sig] = token.split('.');
+  if (!payload || !sig) return false;
+
+  const expectedSig = crypto.createHmac('sha256', String(secret)).update(payload).digest('base64url');
+  if (!constantTimeMatch(sig, expectedSig)) return false;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    return typeof parsed.exp === 'number' && parsed.exp > Date.now();
+  } catch {
+    return false;
+  }
 }
 
 async function verifyTurnstileToken({ token, remoteIp, secret }) {
@@ -56,6 +82,7 @@ function calculateAttachmentBytes(attachments) {
 
 export function createApp(options = {}) {
   const sitePassword = options.sitePassword ?? process.env.SITE_PASSWORD ?? 'changeme';
+  const sessionSecret = options.sessionSecret ?? process.env.SESSION_SECRET ?? `smc:${sitePassword}`;
   const smtpDefaults = options.smtpDefaults ?? {};
   const rateDelayMs = options.rateDelayMs ?? Number(process.env.SMTP_RATE_DELAY_MS ?? 300);
   const turnstileEnabled = options.turnstileEnabled ?? (process.env.TURNSTILE_ENABLED === 'true');
@@ -64,7 +91,6 @@ export function createApp(options = {}) {
   const publicDir = options.publicDir ?? DEFAULT_PUBLIC_DIR;
 
   const app = express();
-  const validTokens = new Set();
   const activeBatchStops = new Map();
 
   app.use(cors());
@@ -73,7 +99,7 @@ export function createApp(options = {}) {
 
   function requireSession(req, res, next) {
     const token = req.get('x-session-token');
-    if (!token || !validTokens.has(token)) {
+    if (!verifySessionToken(token, sessionSecret)) {
       return res.status(401).json({ success: false, message: 'Unauthorized. Please unlock the console first.' });
     }
     req.sessionToken = token;
@@ -81,7 +107,7 @@ export function createApp(options = {}) {
   }
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({ ok: true, runtime: 'node-express' });
   });
 
   app.get('/api/config', (_req, res) => {
@@ -98,8 +124,7 @@ export function createApp(options = {}) {
     }
 
     if (constantTimeMatch(password, sitePassword)) {
-      const token = crypto.randomBytes(32).toString('hex');
-      validTokens.add(token);
+      const token = createSessionToken(sessionSecret);
       return res.json({ success: true, message: 'Access granted', token });
     }
 
@@ -239,6 +264,12 @@ export function createApp(options = {}) {
   app.post('/api/stop', requireSession, (req, res) => {
     activeBatchStops.set(req.sessionToken, true);
     res.json({ success: true, message: 'Stop signal recorded for active batch.' });
+  });
+
+  // Return JSON for API errors (e.g., malformed JSON payloads) instead of HTML error pages
+  app.use('/api', (err, _req, res, _next) => {
+    const status = err.status || 500;
+    res.status(status).json({ success: false, message: err.message || 'Server error' });
   });
 
   return app;

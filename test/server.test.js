@@ -202,6 +202,23 @@ test('HTTP API enforces auth gate, verifies SMTP, sends batch, and enforces limi
     ]);
     assert.equal(cssRes.status, 200);
     assert.equal(jsRes.status, 200);
+
+    // 10. Verify stateless session token works on a fresh Express instance (serverless isolate compatibility)
+    const secondApp = createApp({
+      sitePassword: 'secret-console-password',
+      turnstileEnabled: false
+    });
+    const secondServer = http.createServer(secondApp);
+    await new Promise((r) => secondServer.listen(0, '127.0.0.1', r));
+    try {
+      const stopSecond = await fetch(`http://127.0.0.1:${secondServer.address().port}/api/stop`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-session-token': token }
+      });
+      assert.equal(stopSecond.status, 200);
+    } finally {
+      await new Promise((r) => secondServer.close(r));
+    }
   } finally {
     await new Promise((r) => server.close(r));
     await smtp.close();
